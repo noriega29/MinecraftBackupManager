@@ -59,6 +59,12 @@ public sealed class ConsoleUI
         return password;
     }
 
+    // Cualquier respuesta distinta de "s" cuenta como "no".
+    public bool Confirm(string question)
+    {
+        return ReadInput($"{question} (s/n): ").Equals("s", StringComparison.OrdinalIgnoreCase);
+    }
+
     public void Pause()
     {
         Console.WriteLine();

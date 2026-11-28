@@ -19,9 +19,15 @@ public sealed class MainMenu
         _console = console;
     }
 
-    public MainMenuOption Show()
+    public MainMenuOption Show(string? notice = null)
     {
         _console.ShowHeader("MINECRAFT BACKUP MANAGER");
+
+        if (notice is not null)
+        {
+            _console.WriteLine(notice);
+            _console.WriteLine();
+        }
 
         _console.WriteLine("1. Configuración");
         _console.WriteLine("2. Copias de seguridad");
