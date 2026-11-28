@@ -1,5 +1,7 @@
 ﻿using MinecraftBackupManager.Configuration;
 using MinecraftBackupManager.Configuration.Models;
+using MinecraftBackupManager.Security;
+using MinecraftBackupManager.Security.Models;
 
 namespace MinecraftBackupManager.UI;
 
@@ -14,6 +16,8 @@ public sealed class ConfigurationMenu
     private readonly ConfigurationChangeChecker _changeChecker;
     private readonly Func<bool> _isBackupRunning;
     private readonly Func<Task> _applyChanges;
+    private readonly CredentialManager _credentialManager;
+    private readonly RepositoryEditor _repositoryEditor;
 
     public ConfigurationMenu(
         ConsoleUI console,
@@ -21,7 +25,9 @@ public sealed class ConfigurationMenu
         ConfigurationValidator validator,
         ConfigurationChangeChecker changeChecker,
         Func<bool> isBackupRunning,
-        Func<Task> applyChanges)
+        Func<Task> applyChanges,
+        CredentialManager credentialManager,
+        RepositoryEditor repositoryEditor)
     {
         _console = console;
         _configurationManager = configurationManager;
@@ -29,6 +35,8 @@ public sealed class ConfigurationMenu
         _changeChecker = changeChecker;
         _isBackupRunning = isBackupRunning;
         _applyChanges = applyChanges;
+        _credentialManager = credentialManager;
+        _repositoryEditor = repositoryEditor;
     }
 
     public async Task RunAsync()
@@ -84,7 +92,7 @@ public sealed class ConfigurationMenu
         string offline = server.AllowBackupWhenServerIsOff ? "Sí" : "No";
 
         ShowOption("1. Carpeta del servidor", server.ServerDirectory);
-        ShowOption("2. Carpeta de las copias", config.Restic.RepositoryPath);
+        ShowOption("2. Carpeta del repositorio", config.Restic.RepositoryPath);
         ShowOption("3. Conexión RCON", $"{server.RconHost}:{server.RconPort}");
         ShowOption("4. Contraseñas", "**********");
         ShowOption("5. Respaldos automáticos con el servidor apagado", offline);
@@ -102,7 +110,7 @@ public sealed class ConfigurationMenu
 
     private async Task EditAsync(ApplicationConfig config, string option)
     {
-        if (option is "1" or "3" or "5" or "6" && BlockedByBackup())
+        if (option is "1" or "2" or "3" or "4" or "5" or "6" or "7" && BlockedByBackup())
         {
             return;
         }
@@ -115,8 +123,22 @@ public sealed class ConfigurationMenu
                 changed = EditServerDirectory(config);
                 break;
 
+            case "2":
+                RepositoryChange? repository = await _repositoryEditor.ChangeFolderAsync(config);
+
+                if (repository is not null)
+                {
+                    await SaveAsync(repository.Config, repository.NewPassword);
+                }
+
+                break;
+
             case "3":
                 changed = EditRcon(config);
+                break;
+
+            case "4":
+                await EditPasswordsAsync(config);
                 break;
 
             case "5":
@@ -128,8 +150,8 @@ public sealed class ConfigurationMenu
                 changed = EditHourlyCount(config);
                 break;
 
-            case "2" or "4" or "7":
-                ShowMessage("Esta opción se encuentra en desarrollo.");
+            case "7":
+                await _repositoryEditor.CheckAsync(config);
                 break;
 
             default:
@@ -249,7 +271,7 @@ public sealed class ConfigurationMenu
         }
     }
 
-    private async Task SaveAsync(ApplicationConfig config)
+    private async Task SaveAsync(ApplicationConfig config, string? newRepositoryPassword = null)
     {
         // Un respaldo pudo empezar mientras se escribía la respuesta.
         if (BlockedByBackup())
@@ -257,11 +279,82 @@ public sealed class ConfigurationMenu
             return;
         }
 
+        if (newRepositoryPassword is not null)
+        {
+            UpdateCredentials(credentials => credentials.ResticRepositoryPassword = newRepositoryPassword);
+        }
+
         _configurationManager.Save(config);
 
         await _applyChanges();
 
         ShowMessage("Cambio guardado.");
+    }
+
+    private async Task EditPasswordsAsync(ApplicationConfig config)
+    {
+        _console.Clear();
+        _console.ShowHeader("CONTRASEÑAS");
+        _console.WriteLine("Aquí cambias las contraseñas que usa la aplicación,");
+        _console.WriteLine("no las del servidor ni la del repositorio.");
+        _console.WriteLine();
+        _console.WriteLine("1. Contraseña RCON");
+        _console.WriteLine("2. Contraseña de las copias");
+        _console.WriteLine("0. Volver");
+        _console.WriteLine();
+
+        switch (_console.ReadInput("Seleccione una opción: "))
+        {
+            case "1":
+                string rcon = _console.ReadPassword("Nueva contraseña RCON (vacía para cancelar): ");
+
+                if (rcon.Length > 0)
+                {
+                    await SaveCredentialsAsync(credentials => credentials.RconPassword = rcon);
+                }
+
+                break;
+
+            case "2":
+                string? password = await _repositoryEditor.AskNewPasswordAsync(config);
+
+                if (password is not null)
+                {
+                    await SaveCredentialsAsync(credentials => credentials.ResticRepositoryPassword = password);
+                }
+
+                break;
+
+            case "0":
+                break;
+
+            default:
+                ShowMessage("Opción inválida.");
+                break;
+        }
+    }
+
+    private async Task SaveCredentialsAsync(Action<CredentialsData> change)
+    {
+        if (BlockedByBackup())
+        {
+            return;
+        }
+
+        UpdateCredentials(change);
+
+        await _applyChanges();
+
+        ShowMessage("Contraseña guardada.");
+    }
+
+    private void UpdateCredentials(Action<CredentialsData> change)
+    {
+        CredentialsData credentials = _credentialManager.Load() ?? new CredentialsData();
+
+        change(credentials);
+
+        _credentialManager.Save(credentials);
     }
 
     private bool BlockedByBackup()

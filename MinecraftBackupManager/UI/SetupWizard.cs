@@ -54,7 +54,7 @@ namespace MinecraftBackupManager.UI
             config = AskField(
                 config,
                 ConfigurationField.RepositoryPath,
-                () => _console.ReadPath("Carpeta para las copias (mejor en otro disco): "),
+                () => _console.ReadPath("Carpeta del repositorio (mejor en otro disco): "),
                 (candidate, input) => candidate.Restic.RepositoryPath = input);
 
             config = AskField(

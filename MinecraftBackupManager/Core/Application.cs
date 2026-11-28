@@ -3,6 +3,7 @@ using MinecraftBackupManager.Configuration.Models;
 using MinecraftBackupManager.Infrastructure;
 using MinecraftBackupManager.Logging;
 using MinecraftBackupManager.Logging.Models;
+using MinecraftBackupManager.Restic;
 using MinecraftBackupManager.Security;
 using MinecraftBackupManager.UI;
 
@@ -45,13 +46,26 @@ public sealed class Application
 
         _mainMenu = new MainMenu(_console);
 
+        var repositoryEditor = new RepositoryEditor(
+            _console,
+            changeChecker,
+            restic => new ResticClient(
+                restic,
+                _credentialManager,
+                new ResticExecutableLocator(),
+                new ResticProcessRunner(),
+                _logManager),
+            _logManager);
+
         _configurationMenu = new ConfigurationMenu(
             _console,
             _configurationManager,
             validator,
             changeChecker,
             () => _services?.Manager.IsRunning ?? false,
-            ApplyConfigurationAsync);
+            ApplyConfigurationAsync,
+            _credentialManager,
+            repositoryEditor);
 
         _backupMenu = new BackupMenu(_console);
         _restorationMenu = new RestorationMenu(_console);
