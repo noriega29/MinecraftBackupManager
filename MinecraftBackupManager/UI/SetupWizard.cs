@@ -118,9 +118,15 @@ namespace MinecraftBackupManager.UI
                 {
                     _console.WriteLine("La contraseña no abre el repositorio que ya existe en esa carpeta.");
 
-                    SaveRepositoryPassword(AskPassword("Contraseña de las copias: "));
+                    string password = AskPassword("Contraseña de las copias: ");
 
-                    state = await repository.GetRepositoryStateAsync();
+                    state = await repository.GetRepositoryStateWithPasswordAsync(password);
+
+                    // Solo se guarda si abre el repositorio.
+                    if (state == ResticRepositoryState.Ready)
+                    {
+                        SaveRepositoryPassword(password);
+                    }
                 }
 
                 if (state == ResticRepositoryState.NotInitialized)
