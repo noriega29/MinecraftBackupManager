@@ -1,9 +1,22 @@
-﻿using MinecraftBackupManager.UI;
+﻿using MinecraftBackupManager.Configuration;
+using MinecraftBackupManager.Configuration.Models;
+using MinecraftBackupManager.Infrastructure;
+using MinecraftBackupManager.Logging;
+using MinecraftBackupManager.Logging.Models;
+using MinecraftBackupManager.Restic;
+using MinecraftBackupManager.Security;
+using MinecraftBackupManager.UI;
 
 namespace MinecraftBackupManager.Core;
 
 public sealed class Application
 {
+    private readonly ApplicationPaths _paths;
+    private readonly LogManager _logManager;
+    private readonly CredentialManager _credentialManager;
+    private readonly ConfigurationManager _configurationManager;
+    private readonly SetupStatusChecker _statusChecker;
+    private readonly SetupWizard _setupWizard;
     private readonly ConsoleUI _console;
     private readonly MainMenu _mainMenu;
     private readonly ConfigurationMenu _configurationMenu;
@@ -11,18 +24,72 @@ public sealed class Application
     private readonly RestorationMenu _restorationMenu;
     private readonly InformationMenu _informationMenu;
 
+    // Es null mientras la configuración esté incompleta.
+    private BackupServices? _services;
+
+    // La pausa se conserva al reconstruir las piezas.
+    private bool _schedulerPaused;
+
     public Application()
     {
+        _paths = new ApplicationPaths();
+        _logManager = new LogManager(_paths);
+        _credentialManager = new CredentialManager(_paths);
+        _configurationManager = new ConfigurationManager(_paths);
         _console = new ConsoleUI();
 
+        var validator = new ConfigurationValidator();
+        var changeChecker = new ConfigurationChangeChecker(validator);
+
+        _statusChecker = new SetupStatusChecker(_configurationManager, validator, _credentialManager);
+        _setupWizard = new SetupWizard(_console, _configurationManager, _credentialManager, changeChecker, _logManager);
+
         _mainMenu = new MainMenu(_console);
-        _configurationMenu = new ConfigurationMenu(_console);
+
+        var repositoryEditor = new RepositoryEditor(
+            _console,
+            changeChecker,
+            restic => new ResticClient(
+                restic,
+                _credentialManager,
+                new ResticExecutableLocator(),
+                new ResticProcessRunner(),
+                _logManager),
+            _logManager);
+
+        _configurationMenu = new ConfigurationMenu(
+            _console,
+            _configurationManager,
+            validator,
+            changeChecker,
+            () => _services?.Manager.IsRunning ?? false,
+            ApplyConfigurationAsync,
+            _credentialManager,
+            repositoryEditor);
+
         _backupMenu = new BackupMenu(_console);
         _restorationMenu = new RestorationMenu(_console);
         _informationMenu = new InformationMenu(_console);
     }
 
-    public void Run()
+    public async Task RunAsync()
+    {
+        try
+        {
+            await RunSafelyAsync("el arranque", LoadSetupAsync);
+            await RunMainMenuAsync();
+        }
+        finally
+        {
+            await DisposeServicesAsync();
+        }
+
+        _console.Clear();
+        _console.WriteLine("Gracias por usar Minecraft Backup Manager.");
+        _console.WriteLine("Minecraft Backup Manager se ha cerrado.");
+    }
+
+    private async Task RunMainMenuAsync()
     {
         bool isRunning = true;
 
@@ -30,26 +97,14 @@ public sealed class Application
         {
             _console.Clear();
 
-            MainMenuOption option = _mainMenu.Show();
+            string? notice = _services is null
+                ? "La configuración está incompleta. Entra en Configuración."
+                : null;
+
+            MainMenuOption option = _mainMenu.Show(notice);
 
             switch (option)
             {
-                case MainMenuOption.Configuration:
-                    _configurationMenu.Run();
-                    break;
-
-                case MainMenuOption.Backups:
-                    _backupMenu.Run();
-                    break;
-
-                case MainMenuOption.Restorations:
-                    _restorationMenu.Run();
-                    break;
-
-                case MainMenuOption.Information:
-                    _informationMenu.Run();
-                    break;
-
                 case MainMenuOption.Exit:
                     isRunning = false;
                     break;
@@ -59,11 +114,232 @@ public sealed class Application
                     _console.WriteLine("Opción inválida.");
                     _console.Pause();
                     break;
+
+                default:
+                    await RunSafelyAsync($"la opción {option}", () => RunOptionAsync(option));
+                    break;
             }
         }
+    }
 
+    // Un error no cierra la aplicación: se muestra y se continúa.
+    private async Task RunSafelyAsync(string context, Func<Task> action)
+    {
+        try
+        {
+            await action();
+        }
+        catch (OperationCanceledException)
+        {
+            _console.WriteLine();
+            _console.WriteLine("Operación cancelada.");
+            _console.Pause();
+        }
+        catch (Exception exception)
+        {
+            ShowError(context, exception);
+        }
+    }
+
+    private async Task RunOptionAsync(MainMenuOption option)
+    {
+        switch (option)
+        {
+            case MainMenuOption.Configuration:
+                await OpenConfigurationAsync();
+                break;
+
+            case MainMenuOption.Backups:
+                // Si faltaba algo, se revisa de nuevo.
+                if (_services is null)
+                {
+                    await LoadSetupAsync();
+                }
+
+                _backupMenu.Run();
+                break;
+
+            case MainMenuOption.Restorations:
+                _restorationMenu.Run();
+                break;
+
+            case MainMenuOption.Information:
+                _informationMenu.Run();
+                break;
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(option), option, "La opción del menú no es válida.");
+        }
+    }
+
+    private async Task OpenConfigurationAsync()
+    {
+        SetupStatus status = _statusChecker.Check();
+
+        // Sin configuración que mostrar: se resuelve o se avisa, y se vuelve al menú.
+        if (status.Config is null)
+        {
+            await LoadSetupAsync();
+            return;
+        }
+
+        // Los errores de validación ya los muestra el propio menú.
+        if (_services is null && status.State != SetupState.ConfigurationInvalid)
+        {
+            await LoadSetupAsync();
+        }
+
+        await _configurationMenu.RunAsync();
+    }
+
+    // Revisa la configuración guardada, completa lo que falte y crea las piezas.
+    private async Task LoadSetupAsync()
+    {
+        SetupStatus status = _statusChecker.Check();
+
+        switch (status.State)
+        {
+            case SetupState.NotConfigured:
+                await CreateServicesAndPrepareRepositoryAsync(_setupWizard.RunFirstSetup());
+                break;
+
+            case SetupState.ConfigurationDamaged:
+                await RecreateDamagedConfigurationAsync(status);
+                break;
+
+            case SetupState.ConfigurationUnsupported:
+                ShowSetupProblem("No se puede usar el archivo de configuración. No se ha modificado:", status.Errors);
+                _console.Pause();
+                break;
+
+            case SetupState.ConfigurationInvalid:
+                ShowSetupProblem("La configuración tiene errores:", status.Errors);
+                _console.WriteLine("Corrígelos en Configuración para poder hacer respaldos.");
+                _console.Pause();
+                break;
+
+            case SetupState.CredentialsMissing:
+            case SetupState.CredentialsUnreadable:
+                _setupWizard.AskPasswords();
+                await CreateServicesAndPrepareRepositoryAsync(status.Config!);
+                break;
+
+            case SetupState.Ready:
+                await ReplaceServicesAsync(status.Config!);
+                break;
+        }
+    }
+
+    // Se llama después de guardar un cambio en el menú de configuración.
+    private async Task ApplyConfigurationAsync()
+    {
+        SetupStatus status = _statusChecker.Check();
+
+        if (status.State == SetupState.Ready)
+        {
+            await ReplaceServicesAsync(status.Config!);
+        }
+        else
+        {
+            await DisposeServicesAsync();
+        }
+    }
+
+    private async Task RecreateDamagedConfigurationAsync(SetupStatus status)
+    {
+        ShowSetupProblem("El archivo de configuración está dañado:", status.Errors);
+
+        if (!_console.Confirm("¿Crear la configuración de nuevo? Se guardará una copia del archivo actual"))
+        {
+            return;
+        }
+
+        string copy = _configurationManager.CopyDamagedFile(DateTimeOffset.Now);
+
+        _console.WriteLine($"Copia guardada en: {copy}");
+        _console.Pause();
+
+        await CreateServicesAndPrepareRepositoryAsync(_setupWizard.RunFirstSetup());
+    }
+
+    private async Task CreateServicesAndPrepareRepositoryAsync(ApplicationConfig config)
+    {
+        BackupServices services = await ReplaceServicesAsync(config);
+
+        await _setupWizard.PrepareRepositoryAsync(services.Repository);
+    }
+
+    private async Task<BackupServices> ReplaceServicesAsync(ApplicationConfig config)
+    {
+        await DisposeServicesAsync();
+
+        var services = new BackupServices(config, _paths, _logManager, _credentialManager);
+
+        if (_schedulerPaused)
+        {
+            services.Scheduler.Pause();
+        }
+
+        _services = services;
+
+        return services;
+    }
+
+    private async Task DisposeServicesAsync()
+    {
+        if (_services is null)
+        {
+            return;
+        }
+
+        _schedulerPaused = _services.Scheduler.IsPaused;
+
+        await _services.DisposeAsync();
+
+        _services = null;
+    }
+
+    private void ShowSetupProblem(string message, IReadOnlyList<string> errors)
+    {
         _console.Clear();
-        _console.WriteLine("Gracias por usar Minecraft Backup Manager.");
-        _console.WriteLine("Minecraft Backup Manager se ha cerrado.");
+        _console.ShowHeader("CONFIGURACIÓN");
+        _console.WriteLine(message);
+
+        foreach (string error in errors)
+        {
+            _console.WriteLine($"- {error}");
+        }
+
+        _console.WriteLine();
+    }
+
+    private void ShowError(string context, Exception exception)
+    {
+        // exception.ToString() incluye el tipo de error y dónde ocurrió.
+        bool logged = TryLogError($"Error en {context}: {exception}");
+
+        _console.WriteLine();
+        _console.WriteLine("No se pudo completar la operación:");
+        _console.WriteLine(exception.Message);
+        _console.WriteLine();
+        _console.WriteLine(logged
+            ? "Los detalles están en application.log."
+            : "Además, no se pudo escribir en application.log.");
+
+        _console.Pause();
+    }
+
+    private bool TryLogError(string message)
+    {
+        try
+        {
+            _logManager.Error(LogCategory.Application, message);
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 }

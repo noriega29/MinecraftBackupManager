@@ -68,13 +68,32 @@ namespace MinecraftBackupManager.Restic
             return versionLine;
         }
 
-        public async Task<ResticRepositoryState> GetRepositoryStateAsync(CancellationToken cancellationToken = default)
+        public Task<ResticRepositoryState> GetRepositoryStateAsync(CancellationToken cancellationToken = default)
+        {
+            return CheckRepositoryStateAsync(password: null, cancellationToken);
+        }
+
+        /// <summary>
+        /// Comprueba el repositorio con una contraseña que todavía no está guardada.
+        /// </summary>
+        public async Task<ResticRepositoryState> GetRepositoryStateWithPasswordAsync(
+            string password,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(password);
+
+            return await CheckRepositoryStateAsync(password, cancellationToken);
+        }
+
+        // Con password en null se usa la contraseña guardada.
+        private async Task<ResticRepositoryState> CheckRepositoryStateAsync(string? password, CancellationToken cancellationToken)
         {
             var result = await RunResticAsync(
                 new[] { "cat", "config" },
                 RepositoryCheckTimeout,
                 usesRepository: true,
-                cancellationToken);
+                cancellationToken,
+                password);
 
             ResticRepositoryState state = result.ExitCode switch
             {
@@ -303,7 +322,8 @@ namespace MinecraftBackupManager.Restic
             IReadOnlyList<string> arguments,
             TimeSpan? timeout,
             bool usesRepository,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            string? password = null)
         {
             string executablePath = _locator.Resolve(_config);
 
@@ -320,7 +340,7 @@ namespace MinecraftBackupManager.Restic
                 environment = new Dictionary<string, string>
                 {
                     ["RESTIC_REPOSITORY"] = _config.RepositoryPath,
-                    ["RESTIC_PASSWORD"] = LoadRepositoryPassword()
+                    ["RESTIC_PASSWORD"] = password ?? LoadRepositoryPassword()
                 };
             }
 
