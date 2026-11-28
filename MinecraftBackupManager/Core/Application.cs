@@ -26,6 +26,9 @@ public sealed class Application
     // Es null mientras la configuración esté incompleta.
     private BackupServices? _services;
 
+    // La pausa se conserva al reconstruir las piezas.
+    private bool _schedulerPaused;
+
     public Application()
     {
         _paths = new ApplicationPaths();
@@ -35,18 +38,21 @@ public sealed class Application
         _console = new ConsoleUI();
 
         var validator = new ConfigurationValidator();
+        var changeChecker = new ConfigurationChangeChecker(validator);
 
         _statusChecker = new SetupStatusChecker(_configurationManager, validator, _credentialManager);
-
-        _setupWizard = new SetupWizard(
-            _console,
-            _configurationManager,
-            _credentialManager,
-            new ConfigurationChangeChecker(validator),
-            _logManager);
+        _setupWizard = new SetupWizard(_console, _configurationManager, _credentialManager, changeChecker, _logManager);
 
         _mainMenu = new MainMenu(_console);
-        _configurationMenu = new ConfigurationMenu(_console);
+
+        _configurationMenu = new ConfigurationMenu(
+            _console,
+            _configurationManager,
+            validator,
+            changeChecker,
+            () => _services?.Manager.IsRunning ?? false,
+            ApplyConfigurationAsync);
+
         _backupMenu = new BackupMenu(_console);
         _restorationMenu = new RestorationMenu(_console);
         _informationMenu = new InformationMenu(_console);
@@ -61,10 +67,7 @@ public sealed class Application
         }
         finally
         {
-            if (_services is not null)
-            {
-                await _services.DisposeAsync();
-            }
+            await DisposeServicesAsync();
         }
 
         _console.Clear();
@@ -126,19 +129,19 @@ public sealed class Application
 
     private async Task RunOptionAsync(MainMenuOption option)
     {
-        // Si faltaba algo, se revisa de nuevo al entrar en las secciones que lo necesitan.
-        if (_services is null && option is MainMenuOption.Configuration or MainMenuOption.Backups)
-        {
-            await LoadSetupAsync();
-        }
-
         switch (option)
         {
             case MainMenuOption.Configuration:
-                _configurationMenu.Run();
+                await OpenConfigurationAsync();
                 break;
 
             case MainMenuOption.Backups:
+                // Si faltaba algo, se revisa de nuevo.
+                if (_services is null)
+                {
+                    await LoadSetupAsync();
+                }
+
                 _backupMenu.Run();
                 break;
 
@@ -153,6 +156,26 @@ public sealed class Application
             default:
                 throw new ArgumentOutOfRangeException(nameof(option), option, "La opción del menú no es válida.");
         }
+    }
+
+    private async Task OpenConfigurationAsync()
+    {
+        SetupStatus status = _statusChecker.Check();
+
+        // Sin configuración que mostrar: se resuelve o se avisa, y se vuelve al menú.
+        if (status.Config is null)
+        {
+            await LoadSetupAsync();
+            return;
+        }
+
+        // Los errores de validación ya los muestra el propio menú.
+        if (_services is null && status.State != SetupState.ConfigurationInvalid)
+        {
+            await LoadSetupAsync();
+        }
+
+        await _configurationMenu.RunAsync();
     }
 
     // Revisa la configuración guardada, completa lo que falte y crea las piezas.
@@ -177,7 +200,7 @@ public sealed class Application
 
             case SetupState.ConfigurationInvalid:
                 ShowSetupProblem("La configuración tiene errores:", status.Errors);
-                _console.WriteLine("Corrígelos para poder hacer respaldos.");
+                _console.WriteLine("Corrígelos en Configuración para poder hacer respaldos.");
                 _console.Pause();
                 break;
 
@@ -188,8 +211,23 @@ public sealed class Application
                 break;
 
             case SetupState.Ready:
-                CreateServices(status.Config!);
+                await ReplaceServicesAsync(status.Config!);
                 break;
+        }
+    }
+
+    // Se llama después de guardar un cambio en el menú de configuración.
+    private async Task ApplyConfigurationAsync()
+    {
+        SetupStatus status = _statusChecker.Check();
+
+        if (status.State == SetupState.Ready)
+        {
+            await ReplaceServicesAsync(status.Config!);
+        }
+        else
+        {
+            await DisposeServicesAsync();
         }
     }
 
@@ -212,16 +250,39 @@ public sealed class Application
 
     private async Task CreateServicesAndPrepareRepositoryAsync(ApplicationConfig config)
     {
-        BackupServices services = CreateServices(config);
+        BackupServices services = await ReplaceServicesAsync(config);
 
         await _setupWizard.PrepareRepositoryAsync(services.Repository);
     }
 
-    private BackupServices CreateServices(ApplicationConfig config)
+    private async Task<BackupServices> ReplaceServicesAsync(ApplicationConfig config)
     {
-        _services = new BackupServices(config, _paths, _logManager, _credentialManager);
+        await DisposeServicesAsync();
 
-        return _services;
+        var services = new BackupServices(config, _paths, _logManager, _credentialManager);
+
+        if (_schedulerPaused)
+        {
+            services.Scheduler.Pause();
+        }
+
+        _services = services;
+
+        return services;
+    }
+
+    private async Task DisposeServicesAsync()
+    {
+        if (_services is null)
+        {
+            return;
+        }
+
+        _schedulerPaused = _services.Scheduler.IsPaused;
+
+        await _services.DisposeAsync();
+
+        _services = null;
     }
 
     private void ShowSetupProblem(string message, IReadOnlyList<string> errors)
