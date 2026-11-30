@@ -29,6 +29,8 @@ public sealed class Application
 
     // La pausa se conserva al reconstruir las piezas.
     private bool _schedulerPaused;
+    // Queda en true si al liberar las piezas el guardado seguía desactivado.
+    private bool _autosaveLeftDisabled;
 
     public Application()
     {
@@ -81,7 +83,12 @@ public sealed class Application
         }
         finally
         {
+            _console.WriteLine();
+            _console.WriteLine("Cerrando, espera...");
+
             await DisposeServicesAsync();
+
+            WarnIfAutosaveDisabled();
         }
 
         _console.Clear();
@@ -106,7 +113,7 @@ public sealed class Application
             switch (option)
             {
                 case MainMenuOption.Exit:
-                    isRunning = false;
+                    isRunning = !ConfirmExit();
                     break;
 
                 case MainMenuOption.Invalid:
@@ -120,6 +127,36 @@ public sealed class Application
                     break;
             }
         }
+    }
+
+    // Cualquier respuesta distinta de "s" vuelve al menú.
+    private bool ConfirmExit()
+    {
+        _console.WriteLine();
+
+        if (_services?.Manager.IsRunning ?? false)
+        {
+            _console.WriteLine("Hay un respaldo en curso. Si sales, se cancelará.");
+
+            return _console.Confirm("¿Salir de todos modos?");
+        }
+
+        _console.WriteLine("Si sales, no se harán respaldos automáticos.");
+
+        return _console.Confirm("¿Salir?");
+    }
+
+    private void WarnIfAutosaveDisabled()
+    {
+        if (!_autosaveLeftDisabled)
+        {
+            return;
+        }
+
+        _console.WriteLine();
+        _console.WriteLine("AVISO: no se pudo reactivar el guardado automático.");
+        _console.WriteLine("Ejecuta 'save-on' en el servidor.");
+        _console.Pause();
     }
 
     // Un error no cierra la aplicación: se muestra y se continúa.
@@ -295,6 +332,9 @@ public sealed class Application
         _schedulerPaused = _services.Scheduler.IsPaused;
 
         await _services.DisposeAsync();
+
+        // Se consulta después de cerrar, porque el cierre intenta reactivar el guardado.
+        _autosaveLeftDisabled |= _services.IsAutosaveDisabled;
 
         _services = null;
     }

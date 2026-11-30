@@ -26,6 +26,11 @@ public sealed class BackupServices : IAsyncDisposable
     public ResticClient Repository { get; }
 
     /// <summary>
+    /// Indica si el guardado automático del servidor quedó desactivado.
+    /// </summary>
+    public bool IsAutosaveDisabled => _server.IsAutosaveDisabled;
+
+    /// <summary>
     /// Construye las piezas a partir de una configuración ya validada. No conecta
     /// con el servidor, no ejecuta Restic y no arranca el planificador.
     /// </summary>
