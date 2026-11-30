@@ -1,4 +1,5 @@
-﻿using MinecraftBackupManager.Configuration;
+﻿using System.Runtime.InteropServices;
+using MinecraftBackupManager.Configuration;
 using MinecraftBackupManager.Configuration.Models;
 using MinecraftBackupManager.Infrastructure;
 using MinecraftBackupManager.Logging;
@@ -76,6 +77,10 @@ public sealed class Application
 
     public async Task RunAsync()
     {
+        // Mientras exista este registro, al cerrar la ventana se detiene todo en orden.
+        using PosixSignalRegistration closeRegistration =
+            PosixSignalRegistration.Create(PosixSignal.SIGHUP, OnWindowClosing);
+
         try
         {
             await RunSafelyAsync("el arranque", LoadSetupAsync);
@@ -324,19 +329,40 @@ public sealed class Application
 
     private async Task DisposeServicesAsync()
     {
-        if (_services is null)
+        // Copia local: el cierre de ventana puede llamar a este método desde otro hilo.
+        BackupServices? services = _services;
+
+        if (services is null)
         {
             return;
         }
 
-        _schedulerPaused = _services.Scheduler.IsPaused;
+        _schedulerPaused = services.Scheduler.IsPaused;
 
-        await _services.DisposeAsync();
+        await services.DisposeAsync();
 
         // Se consulta después de cerrar, porque el cierre intenta reactivar el guardado.
-        _autosaveLeftDisabled |= _services.IsAutosaveDisabled;
+        _autosaveLeftDisabled |= services.IsAutosaveDisabled;
 
         _services = null;
+    }
+
+    // Se ejecuta en otro hilo. Windows termina el proceso cuando este método
+    // acaba, por eso espera a que el cierre se complete.
+    private void OnWindowClosing(PosixSignalContext context)
+    {
+        TryLogInformation("Cierre de ventana: deteniendo la aplicación.");
+
+        try
+        {
+            DisposeServicesAsync().GetAwaiter().GetResult();
+
+            TryLogInformation("Cierre de ventana completado.");
+        }
+        catch (Exception exception)
+        {
+            TryLogError($"Error al cerrar la ventana: {exception}");
+        }
     }
 
     private void ShowSetupProblem(string message, IReadOnlyList<string> errors)
@@ -380,6 +406,18 @@ public sealed class Application
         catch
         {
             return false;
+        }
+    }
+
+    private void TryLogInformation(string message)
+    {
+        try
+        {
+            _logManager.Information(LogCategory.Application, message);
+        }
+        catch
+        {
+            // Un fallo del registro no debe interrumpir el cierre.
         }
     }
 }
