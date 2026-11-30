@@ -1,4 +1,5 @@
-﻿using MinecraftBackupManager.Backup;
+﻿using System.Globalization;
+using MinecraftBackupManager.Backup;
 using MinecraftBackupManager.Backup.Models;
 using MinecraftBackupManager.Restic.Models;
 
@@ -13,15 +14,17 @@ public sealed class BackupMenu
         _console = console;
     }
 
-    public async Task RunAsync(BackupManager manager)
+    public async Task RunAsync(BackupManager manager, IBackupRepository repository)
     {
         ArgumentNullException.ThrowIfNull(manager);
+        ArgumentNullException.ThrowIfNull(repository);
 
         while (true)
         {
             _console.Clear();
             _console.ShowHeader("COPIAS DE SEGURIDAD");
 
+            _console.WriteLine("1. Crear respaldo inicial");
             _console.WriteLine("2. Crear respaldo manual");
             _console.WriteLine("0. Volver");
             _console.WriteLine();
@@ -30,6 +33,14 @@ public sealed class BackupMenu
             {
                 case "0":
                     return;
+
+                case "1":
+                    if (await ConfirmInitialBackupAsync(repository))
+                    {
+                        await RunBackupAsync(manager, ResticBackupKind.Initial);
+                    }
+
+                    break;
 
                 case "2":
                     await RunBackupAsync(manager, ResticBackupKind.Manual);
@@ -42,6 +53,41 @@ public sealed class BackupMenu
                     break;
             }
         }
+    }
+
+    // Devuelve true si se debe crear el respaldo inicial.
+    private async Task<bool> ConfirmInitialBackupAsync(IBackupRepository repository)
+    {
+        _console.WriteLine();
+        _console.WriteLine("Consultando las copias...");
+
+        IReadOnlyList<ResticSnapshot> snapshots;
+
+        try
+        {
+            // Si falla, Application muestra el motivo y no se respalda.
+            snapshots = await repository.ListSnapshotsAsync(ResticBackupKind.Initial);
+        }
+        finally
+        {
+            _console.DiscardPendingInput();
+        }
+
+        if (snapshots.Count == 0)
+        {
+            return true;
+        }
+
+        // La lista llega ordenada por fecha: la última es la más reciente.
+        ResticSnapshot latest = snapshots[^1];
+
+        string date = latest.Time.ToLocalTime().ToString("dd/MM/yyyy HH:mm", CultureInfo.InvariantCulture);
+
+        _console.WriteLine();
+        _console.WriteLine($"Ya existe un respaldo inicial ({date}).");
+        _console.WriteLine($"Carpeta: {string.Join(", ", latest.Paths)}");
+
+        return _console.Confirm("¿Crear otro?");
     }
 
     private async Task RunBackupAsync(BackupManager manager, ResticBackupKind kind)
