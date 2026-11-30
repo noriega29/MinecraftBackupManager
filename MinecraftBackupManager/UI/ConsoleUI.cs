@@ -72,6 +72,20 @@ public sealed class ConsoleUI
         ReadLine();
     }
 
+    // Descarta las teclas pulsadas mientras la aplicación estaba ocupada.
+    public void DiscardPendingInput()
+    {
+        if (Console.IsInputRedirected)
+        {
+            return;
+        }
+
+        while (Console.KeyAvailable)
+        {
+            Console.ReadKey(intercept: true);
+        }
+    }
+
     private static string ReadLine()
     {
         return ConsoleInput.ReadLine(Console.ReadLine, Console.IsInputRedirected);

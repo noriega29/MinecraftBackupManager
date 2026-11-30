@@ -192,13 +192,7 @@ public sealed class Application
                 break;
 
             case MainMenuOption.Backups:
-                // Si faltaba algo, se revisa de nuevo.
-                if (_services is null)
-                {
-                    await LoadSetupAsync();
-                }
-
-                _backupMenu.Run();
+                await OpenBackupMenuAsync();
                 break;
 
             case MainMenuOption.Restorations:
@@ -212,6 +206,26 @@ public sealed class Application
             default:
                 throw new ArgumentOutOfRangeException(nameof(option), option, "La opción del menú no es válida.");
         }
+    }
+
+    private async Task OpenBackupMenuAsync()
+    {
+        // Si faltaba algo, se revisa de nuevo.
+        if (_services is null)
+        {
+            await LoadSetupAsync();
+        }
+
+        if (_services is null)
+        {
+            _console.WriteLine();
+            _console.WriteLine("Completa la configuración antes de hacer respaldos.");
+            _console.Pause();
+
+            return;
+        }
+
+        await _backupMenu.RunAsync(_services.Manager);
     }
 
     private async Task OpenConfigurationAsync()
