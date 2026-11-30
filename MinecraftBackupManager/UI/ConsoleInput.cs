@@ -22,6 +22,26 @@ namespace MinecraftBackupManager.UI
             return path;
         }
 
+        // Ctrl+C puede interrumpir la lectura y devolver null: en ese caso se vuelve a leer.
+        public static string ReadLine(Func<string?> readLine, bool isInputRedirected)
+        {
+            while (true)
+            {
+                string? line = readLine();
+
+                if (line is not null)
+                {
+                    return line;
+                }
+
+                // Con la entrada redirigida, null significa que no queda nada por leer.
+                if (isInputRedirected)
+                {
+                    return string.Empty;
+                }
+            }
+        }
+
         // Lee tecla a tecla hasta ENTER y muestra un asterisco por cada carácter.
         public static string ReadMasked(Func<ConsoleKeyInfo> readKey, Action<string> write)
         {
