@@ -24,6 +24,7 @@ public sealed class Application
     private readonly BackupMenu _backupMenu;
     private readonly RestorationMenu _restorationMenu;
     private readonly InformationMenu _informationMenu;
+    private readonly BackupNotices _notices = new();
 
     // Es null mientras la configuración esté incompleta.
     private BackupServices? _services;
@@ -113,10 +114,17 @@ public sealed class Application
                 ? "La configuración está incompleta. Entra en Configuración."
                 : null;
 
-            MainMenuOption option = _mainMenu.Show(notice);
+            MainMenuOption option = _mainMenu.Show(
+                notice,
+                _services?.Scheduler.IsPaused ?? false,
+                _notices.GetAll());
 
             switch (option)
             {
+                case MainMenuOption.Refresh:
+                    // No se hace nada: la siguiente vuelta redibuja el menú.
+                    break;
+
                 case MainMenuOption.Exit:
                     isRunning = !ConfirmExit();
                     break;
@@ -275,13 +283,14 @@ public sealed class Application
                 break;
 
             case SetupState.CredentialsMissing:
+
             case SetupState.CredentialsUnreadable:
                 _setupWizard.AskPasswords();
                 await CreateServicesAndPrepareRepositoryAsync(status.Config!);
                 break;
 
             case SetupState.Ready:
-                await ReplaceServicesAsync(status.Config!);
+                await ReplaceAndStartServicesAsync(status.Config!);
                 break;
         }
     }
@@ -293,7 +302,7 @@ public sealed class Application
 
         if (status.State == SetupState.Ready)
         {
-            await ReplaceServicesAsync(status.Config!);
+            await ReplaceAndStartServicesAsync(status.Config!);
         }
         else
         {
@@ -323,6 +332,16 @@ public sealed class Application
         BackupServices services = await ReplaceServicesAsync(config);
 
         await _setupWizard.PrepareRepositoryAsync(services.Repository);
+
+        // Se arranca después de preparar el repositorio, aunque la preparación falle.
+        services.Scheduler.Start();
+    }
+
+    private async Task ReplaceAndStartServicesAsync(ApplicationConfig config)
+    {
+        BackupServices services = await ReplaceServicesAsync(config);
+
+        services.Scheduler.Start();
     }
 
     private async Task<BackupServices> ReplaceServicesAsync(ApplicationConfig config)
@@ -330,6 +349,9 @@ public sealed class Application
         await DisposeServicesAsync();
 
         var services = new BackupServices(config, _paths, _logManager, _credentialManager);
+
+        services.Scheduler.BackupCompleted += _notices.AddReport;
+        services.Scheduler.ProblemDetected += _notices.AddProblem;
 
         if (_schedulerPaused)
         {
