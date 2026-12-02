@@ -233,7 +233,7 @@ public sealed class Application
             return;
         }
 
-        await _backupMenu.RunAsync(_services.Manager, _services.Repository);
+        await _backupMenu.RunAsync(_services);
     }
 
     private async Task OpenConfigurationAsync()

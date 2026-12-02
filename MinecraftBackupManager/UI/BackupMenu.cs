@@ -1,6 +1,7 @@
 ﻿using System.Globalization;
 using MinecraftBackupManager.Backup;
 using MinecraftBackupManager.Backup.Models;
+using MinecraftBackupManager.Core;
 using MinecraftBackupManager.Restic.Models;
 
 namespace MinecraftBackupManager.UI;
@@ -14,18 +15,25 @@ public sealed class BackupMenu
         _console = console;
     }
 
-    public async Task RunAsync(BackupManager manager, IBackupRepository repository)
+    public async Task RunAsync(BackupServices services)
     {
-        ArgumentNullException.ThrowIfNull(manager);
-        ArgumentNullException.ThrowIfNull(repository);
+        ArgumentNullException.ThrowIfNull(services);
+
+        BackupManager manager = services.Manager;
+        BackupScheduler scheduler = services.Scheduler;
 
         while (true)
         {
             _console.Clear();
             _console.ShowHeader("COPIAS DE SEGURIDAD");
 
+            ShowStatus(manager, scheduler);
+
             _console.WriteLine("1. Crear respaldo inicial");
             _console.WriteLine("2. Crear respaldo manual");
+            _console.WriteLine(scheduler.IsPaused
+                ? "3. Reanudar respaldos automáticos"
+                : "3. Pausar respaldos automáticos");
             _console.WriteLine("0. Volver");
             _console.WriteLine();
 
@@ -35,7 +43,7 @@ public sealed class BackupMenu
                     return;
 
                 case "1":
-                    if (await ConfirmInitialBackupAsync(repository))
+                    if (await ConfirmInitialBackupAsync(services.Repository))
                     {
                         await RunBackupAsync(manager, ResticBackupKind.Initial);
                     }
@@ -46,12 +54,46 @@ public sealed class BackupMenu
                     await RunBackupAsync(manager, ResticBackupKind.Manual);
                     break;
 
+                case "3":
+                    TogglePause(scheduler);
+                    break;
+
+                case "":
+                    // ENTER vacío: la siguiente vuelta redibuja el estado.
+                    break;
+
                 default:
                     _console.WriteLine();
                     _console.WriteLine("Opción inválida.");
                     _console.Pause();
                     break;
             }
+        }
+    }
+
+    private void ShowStatus(BackupManager manager, BackupScheduler scheduler)
+    {
+        _console.WriteLine(scheduler.IsPaused
+            ? "Respaldos automáticos: EN PAUSA"
+            : "Respaldos automáticos: ACTIVOS");
+
+        if (manager.IsRunning)
+        {
+            _console.WriteLine("Hay un respaldo en curso.");
+        }
+
+        _console.WriteLine();
+    }
+
+    private static void TogglePause(BackupScheduler scheduler)
+    {
+        if (scheduler.IsPaused)
+        {
+                        scheduler.Resume();
+        }
+        else
+        {
+            scheduler.Pause();
         }
     }
 
