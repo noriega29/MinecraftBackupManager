@@ -1,5 +1,7 @@
 # Minecraft Backup Manager
 
+[English](README.md) | [Español](README.es.md)
+
 A backup and restoration management tool for Minecraft Java Edition servers on Windows.
 
 Minecraft Backup Manager is a Windows console application designed to simplify and automate backup and restoration workflows for Minecraft Java Edition servers.
@@ -9,6 +11,7 @@ The application communicates with Minecraft servers through **RCON** to coordina
 ## Table of Contents
 
 - [Features](#features)
+- [Usage](#usage)
 - [How Backups Work](#how-backups-work)
 - [Backup Types and Retention](#backup-types-and-retention)
 - [Project Status](#project-status)
@@ -19,11 +22,9 @@ The application communicates with Minecraft servers through **RCON** to coordina
 
 ## Features
 
-Features are grouped by their current development status.
+Features are grouped by their current development status. Implemented features are covered by automated tests where possible and tested manually in the console.
 
 ### Implemented
-
-The backup engine is implemented and covered by automated tests. It is not yet reachable from the console menus (see [In Development](#in-development)).
 
 **Core Infrastructure**
 - Persistent application configuration using JSON, with validation and schema versioning.
@@ -48,21 +49,22 @@ The backup engine is implemented and covered by automated tests. It is not yet r
 - Optional setting to skip automatic backups while the server is off.
 
 **Automatic Scheduling**
-- Built-in hourly scheduler, at minute :00 by default.
+- Built-in hourly scheduler, at minute :00 by default. It starts by itself when the configuration is complete and only works while the application is open.
 - The type of each automatic backup (weekly, daily or hourly) is chosen from the existing snapshots.
 - Automatic backups can be paused and resumed. The pause is kept in memory only, so restarting the application re-enables them.
 - Cycles missed while the computer was off or suspended are skipped, not recovered.
-
-### In Development
+- Problems that prevent an automatic cycle, such as an unavailable repository, are reported as notices.
+- Automatic backups are held for a moment while the configuration is saved, so a running backup is never canceled by a configuration change.
 
 **Console Interface**
-- Configuration menu (paths, passwords and options) and first-run setup flow.
-- Backup menu: initial backup, manual backup, and pause or resume of automatic backups.
-- Connecting the scheduler to the application.
+- First-run setup: server folder, backup repository folder, RCON connection and passwords. The repository is checked and created if it does not exist.
+- Configuration menu: server folder, repository folder, RCON connection, passwords, automatic backups while the server is off, number of hourly backups to keep, and repository check. Changes are not accepted while a backup is running.
+- Backup menu: initial and manual backups with a result report (files, added data and duration), automatic backup status, and pause or resume.
+- Main menu: shows the five most recent automatic backup notices and whether automatic backups are paused. Pressing ENTER refreshes it.
+- Safe shutdown: Ctrl+C only copies text and never closes the application. Exiting asks for confirmation, and warns if a backup is running. Closing the window stops everything in order.
+- Only one instance of the application can run per Windows session.
 
-Currently only the information menu is functional; the configuration, backup and restoration menus are placeholders.
-
-### Planned
+### In Development
 
 **Restoration Management**
 - Restore complete server backups.
@@ -70,12 +72,41 @@ Currently only the information menu is functional; the configuration, backup and
 - Create pre-restoration backups.
 - Validate restoration operations and check repository integrity to help reduce the risk of data loss.
 
+The Restorations menu is currently a placeholder.
+
+### Planned
+
 **Background Operation**
 - Keep running in the notification area so automatic backups continue after the window is closed.
 - Start automatically with Windows.
 
 **Maintenance**
 - Log size management.
+
+## Usage
+
+1. Place `restic.exe` in a `Tools` folder next to the executable, and enable RCON in the server's `server.properties` (see [Requirements](#requirements)).
+2. On the first run, the setup asks for the server folder, the repository folder (preferably on another drive), the RCON host and port, the RCON password and the repository password.
+3. Optionally, create an initial backup from the backup menu. It is never deleted automatically.
+4. Leave the application open: automatic backups run every hour while it is open.
+5. Exit with option 0 of the main menu. Closing the window also stops everything in order, but Windows gives the application only a few seconds to do it.
+
+Main menu:
+
+| Option | Description |
+| --- | --- |
+| 1. Configuration | View and change the settings and passwords. |
+| 2. Backups | Create initial and manual backups, see the automatic backup status, pause or resume them. |
+| 3. Restorations | Under development. |
+| 4. Information | Application information. |
+| 0. Exit | Close the application, asking for confirmation. |
+
+Application data is stored in `%LOCALAPPDATA%\Minecraft Backup Manager\`:
+
+- `config.json`: application settings.
+- `credentials.dat`: RCON and repository passwords, encrypted with DPAPI.
+- `prune-state.json`: state of the daily repository compaction.
+- `Logs\`: `application.log` and `backup.log`.
 
 ## How Backups Work
 
@@ -95,7 +126,7 @@ Every snapshot is tagged with its type:
 
 | Type | Created | Retention |
 | --- | --- | --- |
-| `initial` | First backup after setup | Never deleted automatically |
+| `initial` | On demand, recommended right after setup | Never deleted automatically |
 | `manual` | On demand | Never deleted automatically |
 | `hourly` | Automatically, when no weekly or daily backup is due | Last 6 by default (1 to 24) |
 | `daily` | First automatic backup of each day | Last 7 by default (up to 7) |
@@ -107,7 +138,7 @@ Old snapshots are removed after each automatic backup, and the repository is com
 
 🚧 **In Development**
 
-The core infrastructure, Minecraft RCON integration, Restic integration, and the backup and scheduling engine are implemented and tested. The console menus that expose them and the restoration workflow are still under development. Features and documentation may change as the project progresses.
+The core infrastructure, Minecraft RCON integration, Restic integration, the backup and scheduling engine, and the console menus for configuration and backups are implemented and usable. The restoration workflow is still under development. Features and documentation may change as the project progresses.
 
 ## Architecture
 
@@ -115,8 +146,8 @@ The application is organized into components with distinct responsibilities:
 
 | Component | Responsibility |
 | --- | --- |
-| `Core` | Application startup and coordination. |
-| `UI` | Console-based application menus. |
+| `Core` | Application startup, coordination, and the services that depend on the configuration. |
+| `UI` | Console menus, first-run setup, and automatic backup notices. |
 | `Configuration` | Loading, saving, and validating application settings. |
 | `Infrastructure` | Centralized application paths and infrastructure services. |
 | `Logging` | Categorized application logging. |
@@ -141,7 +172,7 @@ Automated tests are maintained in the `MinecraftBackupManager.Tests` project.
 
 - Windows operating system.
 - .NET 10 runtime.
-- A Minecraft Java Edition server with RCON enabled and configured.
+- A Minecraft Java Edition server with RCON enabled and configured (`enable-rcon=true` in `server.properties`).
 - The Restic executable, developed and tested with version 0.19.1. The application looks for `Tools\restic.exe` next to the executable, or uses a custom path set in the configuration. The executable is not included in this repository.
 - A backup repository location outside the server folder, preferably on a different drive.
 
