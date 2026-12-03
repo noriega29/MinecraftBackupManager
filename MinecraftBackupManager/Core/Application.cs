@@ -1,4 +1,5 @@
-﻿using MinecraftBackupManager.Configuration;
+﻿using System.Runtime.InteropServices;
+using MinecraftBackupManager.Configuration;
 using MinecraftBackupManager.Configuration.Models;
 using MinecraftBackupManager.Infrastructure;
 using MinecraftBackupManager.Logging;
@@ -23,12 +24,15 @@ public sealed class Application
     private readonly BackupMenu _backupMenu;
     private readonly RestorationMenu _restorationMenu;
     private readonly InformationMenu _informationMenu;
+    private readonly BackupNotices _notices = new();
 
     // Es null mientras la configuración esté incompleta.
     private BackupServices? _services;
 
     // La pausa se conserva al reconstruir las piezas.
     private bool _schedulerPaused;
+    // Queda en true si al liberar las piezas el guardado seguía desactivado.
+    private bool _autosaveLeftDisabled;
 
     public Application()
     {
@@ -63,6 +67,8 @@ public sealed class Application
             validator,
             changeChecker,
             () => _services?.Manager.IsRunning ?? false,
+            TryHoldBackups,
+            ReleaseBackups,
             ApplyConfigurationAsync,
             _credentialManager,
             repositoryEditor);
@@ -74,6 +80,10 @@ public sealed class Application
 
     public async Task RunAsync()
     {
+        // Mientras exista este registro, al cerrar la ventana se detiene todo en orden.
+        using PosixSignalRegistration closeRegistration =
+            PosixSignalRegistration.Create(PosixSignal.SIGHUP, OnWindowClosing);
+
         try
         {
             await RunSafelyAsync("el arranque", LoadSetupAsync);
@@ -81,7 +91,12 @@ public sealed class Application
         }
         finally
         {
+            _console.WriteLine();
+            _console.WriteLine("Cerrando, espera...");
+
             await DisposeServicesAsync();
+
+            WarnIfAutosaveDisabled();
         }
 
         _console.Clear();
@@ -101,12 +116,19 @@ public sealed class Application
                 ? "La configuración está incompleta. Entra en Configuración."
                 : null;
 
-            MainMenuOption option = _mainMenu.Show(notice);
+            MainMenuOption option = _mainMenu.Show(
+                notice,
+                _services?.Scheduler.IsPaused ?? false,
+                _notices.GetAll());
 
             switch (option)
             {
+                case MainMenuOption.Refresh:
+                    // No se hace nada: la siguiente vuelta redibuja el menú.
+                    break;
+
                 case MainMenuOption.Exit:
-                    isRunning = false;
+                    isRunning = !ConfirmExit();
                     break;
 
                 case MainMenuOption.Invalid:
@@ -120,6 +142,36 @@ public sealed class Application
                     break;
             }
         }
+    }
+
+    // Cualquier respuesta distinta de "s" vuelve al menú.
+    private bool ConfirmExit()
+    {
+        _console.WriteLine();
+
+        if (_services?.Manager.IsRunning ?? false)
+        {
+            _console.WriteLine("Hay un respaldo en curso. Si sales, se cancelará.");
+
+            return _console.Confirm("¿Salir de todos modos?");
+        }
+
+        _console.WriteLine("Si sales, no se harán respaldos automáticos.");
+
+        return _console.Confirm("¿Salir?");
+    }
+
+    private void WarnIfAutosaveDisabled()
+    {
+        if (!_autosaveLeftDisabled)
+        {
+            return;
+        }
+
+        _console.WriteLine();
+        _console.WriteLine("AVISO: no se pudo reactivar el guardado automático.");
+        _console.WriteLine("Ejecuta 'save-on' en el servidor.");
+        _console.Pause();
     }
 
     // Un error no cierra la aplicación: se muestra y se continúa.
@@ -150,13 +202,7 @@ public sealed class Application
                 break;
 
             case MainMenuOption.Backups:
-                // Si faltaba algo, se revisa de nuevo.
-                if (_services is null)
-                {
-                    await LoadSetupAsync();
-                }
-
-                _backupMenu.Run();
+                await OpenBackupMenuAsync();
                 break;
 
             case MainMenuOption.Restorations:
@@ -170,6 +216,26 @@ public sealed class Application
             default:
                 throw new ArgumentOutOfRangeException(nameof(option), option, "La opción del menú no es válida.");
         }
+    }
+
+    private async Task OpenBackupMenuAsync()
+    {
+        // Si faltaba algo, se revisa de nuevo.
+        if (_services is null)
+        {
+            await LoadSetupAsync();
+        }
+
+        if (_services is null)
+        {
+            _console.WriteLine();
+            _console.WriteLine("Completa la configuración antes de hacer respaldos.");
+            _console.Pause();
+
+            return;
+        }
+
+        await _backupMenu.RunAsync(_services);
     }
 
     private async Task OpenConfigurationAsync()
@@ -219,15 +285,47 @@ public sealed class Application
                 break;
 
             case SetupState.CredentialsMissing:
+
             case SetupState.CredentialsUnreadable:
                 _setupWizard.AskPasswords();
                 await CreateServicesAndPrepareRepositoryAsync(status.Config!);
                 break;
 
             case SetupState.Ready:
-                await ReplaceServicesAsync(status.Config!);
+                await ReplaceAndStartServicesAsync(status.Config!);
                 break;
         }
+    }
+
+    // Frena los respaldos automáticos mientras se guarda la configuración.
+    // Devuelve false si ya hay un respaldo en curso (y deja todo como estaba).
+    private bool TryHoldBackups()
+    {
+        BackupServices? services = _services;
+
+        // Sin piezas no hay planificador que frenar.
+        if (services is null)
+        {
+            return true;
+        }
+
+        // Primero el freno y después la revisión: así no puede empezar uno entre ambas.
+        services.Scheduler.Hold();
+
+        if (services.Manager.IsRunning)
+        {
+            services.Scheduler.Release();
+
+            return false;
+        }
+
+        return true;
+    }
+
+    // Si se reconstruyeron las piezas, el planificador nuevo nunca estuvo frenado y no pasa nada.
+    private void ReleaseBackups()
+    {
+        _services?.Scheduler.Release();
     }
 
     // Se llama después de guardar un cambio en el menú de configuración.
@@ -237,7 +335,7 @@ public sealed class Application
 
         if (status.State == SetupState.Ready)
         {
-            await ReplaceServicesAsync(status.Config!);
+            await ReplaceAndStartServicesAsync(status.Config!);
         }
         else
         {
@@ -267,6 +365,16 @@ public sealed class Application
         BackupServices services = await ReplaceServicesAsync(config);
 
         await _setupWizard.PrepareRepositoryAsync(services.Repository);
+
+        // Se arranca después de preparar el repositorio, aunque la preparación falle.
+        services.Scheduler.Start();
+    }
+
+    private async Task ReplaceAndStartServicesAsync(ApplicationConfig config)
+    {
+        BackupServices services = await ReplaceServicesAsync(config);
+
+        services.Scheduler.Start();
     }
 
     private async Task<BackupServices> ReplaceServicesAsync(ApplicationConfig config)
@@ -274,6 +382,9 @@ public sealed class Application
         await DisposeServicesAsync();
 
         var services = new BackupServices(config, _paths, _logManager, _credentialManager);
+
+        services.Scheduler.BackupCompleted += _notices.AddReport;
+        services.Scheduler.ProblemDetected += _notices.AddProblem;
 
         if (_schedulerPaused)
         {
@@ -287,16 +398,40 @@ public sealed class Application
 
     private async Task DisposeServicesAsync()
     {
-        if (_services is null)
+        // Copia local: el cierre de ventana puede llamar a este método desde otro hilo.
+        BackupServices? services = _services;
+
+        if (services is null)
         {
             return;
         }
 
-        _schedulerPaused = _services.Scheduler.IsPaused;
+        _schedulerPaused = services.Scheduler.IsPaused;
 
-        await _services.DisposeAsync();
+        await services.DisposeAsync();
+
+        // Se consulta después de cerrar, porque el cierre intenta reactivar el guardado.
+        _autosaveLeftDisabled |= services.IsAutosaveDisabled;
 
         _services = null;
+    }
+
+    // Se ejecuta en otro hilo. Windows termina el proceso cuando este método
+    // acaba, por eso espera a que el cierre se complete.
+    private void OnWindowClosing(PosixSignalContext context)
+    {
+        TryLogInformation("Cierre de ventana: deteniendo la aplicación.");
+
+        try
+        {
+            DisposeServicesAsync().GetAwaiter().GetResult();
+
+            TryLogInformation("Cierre de ventana completado.");
+        }
+        catch (Exception exception)
+        {
+            TryLogError($"Error al cerrar la ventana: {exception}");
+        }
     }
 
     private void ShowSetupProblem(string message, IReadOnlyList<string> errors)
@@ -340,6 +475,18 @@ public sealed class Application
         catch
         {
             return false;
+        }
+    }
+
+    private void TryLogInformation(string message)
+    {
+        try
+        {
+            _logManager.Information(LogCategory.Application, message);
+        }
+        catch
+        {
+            // Un fallo del registro no debe interrumpir el cierre.
         }
     }
 }

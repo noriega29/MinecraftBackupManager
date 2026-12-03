@@ -3,6 +3,7 @@
 public enum MainMenuOption
 {
     Invalid,
+    Refresh,
     Configuration,
     Backups,
     Restorations,
@@ -19,13 +20,34 @@ public sealed class MainMenu
         _console = console;
     }
 
-    public MainMenuOption Show(string? notice = null)
+    public MainMenuOption Show(
+        string? notice = null,
+        bool isPaused = false,
+        IReadOnlyList<string>? backupNotices = null)
     {
         _console.ShowHeader("MINECRAFT BACKUP MANAGER");
 
         if (notice is not null)
         {
             _console.WriteLine(notice);
+            _console.WriteLine();
+        }
+
+        if (isPaused)
+        {
+            _console.WriteLine("Respaldos automáticos: EN PAUSA");
+            _console.WriteLine();
+        }
+
+        if (backupNotices is { Count: > 0 })
+        {
+            _console.WriteLine("Avisos:");
+
+            foreach (string backupNotice in backupNotices)
+            {
+                _console.WriteLine($"  {backupNotice}");
+            }
+
             _console.WriteLine();
         }
 
@@ -41,6 +63,7 @@ public sealed class MainMenu
 
         return input switch
         {
+            "" => MainMenuOption.Refresh,
             "1" => MainMenuOption.Configuration,
             "2" => MainMenuOption.Backups,
             "3" => MainMenuOption.Restorations,

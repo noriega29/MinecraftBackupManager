@@ -2,6 +2,15 @@
 using MinecraftBackupManager.Infrastructure;
 using MinecraftBackupManager.UI;
 
+// Ctrl+C solo sirve para copiar: nunca cierra la aplicación.
+Console.CancelKeyPress += (_, e) =>
+{
+    if (e.SpecialKey == ConsoleSpecialKey.ControlC)
+    {
+        e.Cancel = true;
+    }
+};
+
 try
 {
     // "using" mantiene la marca mientras se ejecuta este bloque.

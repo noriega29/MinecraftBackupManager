@@ -25,7 +25,7 @@ public sealed class ConsoleUI
     public string ReadInput(string prompt)
     {
         Console.Write(prompt);
-        return Console.ReadLine()?.Trim() ?? string.Empty;
+        return ReadLine().Trim();
     }
 
     // El texto de "label" va sin dos puntos: se añaden después del valor por defecto.
@@ -69,6 +69,25 @@ public sealed class ConsoleUI
     {
         Console.WriteLine();
         Console.WriteLine("Presiona ENTER para continuar...");
-        Console.ReadLine();
+        ReadLine();
+    }
+
+    // Descarta las teclas pulsadas mientras la aplicación estaba ocupada.
+    public void DiscardPendingInput()
+    {
+        if (Console.IsInputRedirected)
+        {
+            return;
+        }
+
+        while (Console.KeyAvailable)
+        {
+            Console.ReadKey(intercept: true);
+        }
+    }
+
+    private static string ReadLine()
+    {
+        return ConsoleInput.ReadLine(Console.ReadLine, Console.IsInputRedirected);
     }
 }

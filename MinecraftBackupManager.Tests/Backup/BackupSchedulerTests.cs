@@ -641,6 +641,118 @@ namespace MinecraftBackupManager.Tests.Backup
         }
 
         // ============================================================
+        // AVISOS DE PROBLEMAS
+        // ============================================================
+
+        [TestMethod]
+        public async Task ProblemDetected_WhenListingSnapshotsFails_ShouldExplainIt()
+        {
+            await using var context = new BackupSchedulerTestContext();
+
+            var problems = new List<string>();
+            context.Scheduler.ProblemDetected += problems.Add;
+
+            context.Repository.ListSnapshotsException = new InvalidOperationException("restic falló");
+
+            await context.StartAndWaitUntilArmedAsync();
+            await context.AdvanceAsync(UntilFirstSlot);
+
+            Assert.HasCount(1, problems);
+            StringAssert.Contains(problems[0], "no se pudo leer la lista de copias");
+            Assert.IsEmpty(context.Reports);
+        }
+
+        [TestMethod]
+        public async Task ProblemDetected_WhenSomethingUnexpectedFails_ShouldBeRaised()
+        {
+            await using var context = new BackupSchedulerTestContext();
+
+            var problems = new List<string>();
+            context.Scheduler.ProblemDetected += problems.Add;
+
+            // Una lista nula hace fallar al selector: un error que nadie previó.
+            context.Repository.Snapshots = null!;
+
+            await context.StartAndWaitUntilArmedAsync();
+            await context.AdvanceAsync(UntilFirstSlot);
+
+            Assert.HasCount(1, problems);
+            StringAssert.Contains(problems[0], "error inesperado");
+        }
+
+        [TestMethod]
+        public async Task ProblemDetected_WhenTheBackupSucceeds_ShouldNotBeRaised()
+        {
+            await using var context = new BackupSchedulerTestContext();
+
+            var problems = new List<string>();
+            context.Scheduler.ProblemDetected += problems.Add;
+
+            await context.StartAndWaitUntilArmedAsync();
+            await context.AdvanceAsync(UntilFirstSlot);
+
+            Assert.IsEmpty(problems);
+            Assert.HasCount(1, context.Reports);
+        }
+
+        // ============================================================
+        // FRENO TEMPORAL
+        // ============================================================
+
+        [TestMethod]
+        public async Task Hold_ShouldSkipTheBackupWithoutReportAndLogIt()
+        {
+            await using var context = new BackupSchedulerTestContext();
+
+            context.Scheduler.Hold();
+
+            await context.StartAndWaitUntilArmedAsync();
+            await context.AdvanceAsync(UntilFirstSlot);
+
+            Assert.IsTrue(context.Scheduler.IsOnHold);
+
+            // El freno se mira después de leer la lista y antes de respaldar.
+            CollectionAssert.AreEqual(new[] { "list-snapshots" }, context.Log.Entries.ToArray());
+            Assert.IsEmpty(context.Reports);
+            StringAssert.Contains(context.ReadBackupLog(), "se estaba guardando la configuración");
+        }
+
+        [TestMethod]
+        public async Task Release_ShouldBackUpAtTheNextSlot()
+        {
+            await using var context = new BackupSchedulerTestContext();
+
+            context.Scheduler.Hold();
+
+            await context.StartAndWaitUntilArmedAsync();
+
+            // 15:00 frenado: se salta.
+            await context.AdvanceAsync(UntilFirstSlot);
+            Assert.IsEmpty(context.Reports);
+
+            context.Scheduler.Release();
+
+            // 16:00 sin freno: respalda.
+            await context.AdvanceAsync(TimeSpan.FromMinutes(60));
+
+            Assert.IsFalse(context.Scheduler.IsOnHold);
+            Assert.HasCount(1, context.Reports);
+        }
+
+        [TestMethod]
+        public async Task HoldAndRelease_ShouldNotChangeThePause()
+        {
+            await using var context = new BackupSchedulerTestContext();
+
+            context.Scheduler.Pause();
+            context.Scheduler.Hold();
+            context.Scheduler.Release();
+
+            Assert.IsTrue(context.Scheduler.IsPaused);
+            Assert.IsFalse(context.Scheduler.IsOnHold);
+        }
+
+        // ============================================================
         // AYUDANTES
         // ============================================================
 

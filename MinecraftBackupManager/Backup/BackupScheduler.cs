@@ -32,6 +32,8 @@ namespace MinecraftBackupManager.Backup
         private Task? _loopTask;
         private bool _disposed;
         private int _paused;
+        // "volatile": un hilo ve enseguida el cambio hecho por otro.
+        private volatile bool _onHold;
 
         public BackupScheduler(
             BackupManager backupManager,
@@ -57,6 +59,8 @@ namespace MinecraftBackupManager.Backup
 
         /// <summary>Se lanza al terminar cada respaldo automático, con su informe.</summary>
         public event Action<BackupReport>? BackupCompleted;
+        /// <summary>Se lanza cuando un ciclo automático no puede hacerse por un error, con el aviso para el usuario.</summary>
+        public event Action<string>? ProblemDetected;
 
         public bool IsPaused => Volatile.Read(ref _paused) == 1;
 
@@ -75,6 +79,14 @@ namespace MinecraftBackupManager.Backup
                 TryLog(log => log.Information(LogCategory.Backup, "Respaldos automáticos reanudados."));
             }
         }
+
+        /// <summary>Indica si los respaldos automáticos están frenados temporalmente.</summary>
+        public bool IsOnHold => _onHold;
+
+        /// <summary>Frena los respaldos automáticos un momento, sin cambiar la pausa del usuario.</summary>
+        public void Hold() => _onHold = true;
+
+        public void Release() => _onHold = false;
 
         public void Start()
         {
@@ -175,6 +187,8 @@ namespace MinecraftBackupManager.Backup
             {
                 // Los ciclos ya capturan sus errores: esto no debería ocurrir nunca.
                 TryLog(log => log.Critical(LogCategory.Backup, $"El planificador de respaldos se detuvo por un error inesperado: {exception.Message}"));
+
+                Raise(ProblemDetected, "Los respaldos automáticos se detuvieron por un error inesperado.", nameof(ProblemDetected));
             }
         }
 
@@ -219,16 +233,26 @@ namespace MinecraftBackupManager.Backup
                 {
                     TryLog(log => log.Error(LogCategory.Backup, $"Ciclo de las {slotText} omitido: no se pudo leer la lista de snapshots: {exception.Message}"));
 
+                    Raise(ProblemDetected, "Respaldo automático omitido: no se pudo leer la lista de copias.", nameof(ProblemDetected));
+
                     return false;
                 }
 
                 ResticBackupKind kind = _kindSelector.Select(snapshots);
 
+                // Se mira justo antes de respaldar: el freno pudo ponerse mientras se leía la lista.
+                if (IsOnHold)
+                {
+                    TryLog(log => log.Information(LogCategory.Backup, $"Ciclo de las {slotText} omitido: se estaba guardando la configuración."));
+
+                    return false;
+                }
+
                 BackupReport report = await _backupManager.RunBackupAsync(kind, cancellationToken);
 
                 TryLog(log => log.Information(LogCategory.Backup, $"Respaldo automático ({kind.ToTag()}) de las {slotText}: {report.Status}."));
 
-                RaiseBackupCompleted(report);
+                Raise(BackupCompleted, report, nameof(BackupCompleted));
 
                 return true;
             }
@@ -239,6 +263,8 @@ namespace MinecraftBackupManager.Backup
             catch (Exception exception)
             {
                 TryLog(log => log.Error(LogCategory.Backup, $"Error inesperado en el ciclo de las {slotText}: {exception.Message}"));
+
+                Raise(ProblemDetected, "Respaldo automático omitido: ocurrió un error inesperado.", nameof(ProblemDetected));
 
                 return false;
             }
@@ -282,11 +308,9 @@ namespace MinecraftBackupManager.Backup
             TryLog(log => log.Warning(LogCategory.Backup, $"El respaldo de las {previousText} duró más de una hora: se omitieron {skipped} ciclo(s) automático(s) mientras estaba en curso."));
         }
 
-        // Cada suscriptor se avisa por separado: si uno falla, los demás reciben el informe igualmente.
-        private void RaiseBackupCompleted(BackupReport report)
+        // Cada suscriptor se avisa por separado: si uno falla, los demás reciben el aviso igualmente.
+        private void Raise<T>(Action<T>? handlers, T value, string eventName)
         {
-            Action<BackupReport>? handlers = BackupCompleted;
-
             if (handlers is null)
             {
                 return;
@@ -296,11 +320,11 @@ namespace MinecraftBackupManager.Backup
             {
                 try
                 {
-                    ((Action<BackupReport>)handler)(report);
+                    ((Action<T>)handler)(value);
                 }
                 catch (Exception exception)
                 {
-                    TryLog(log => log.Warning(LogCategory.Backup, $"Un suscriptor del evento BackupCompleted falló: {exception.Message}"));
+                    TryLog(log => log.Warning(LogCategory.Backup, $"Un suscriptor del evento {eventName} falló: {exception.Message}"));
                 }
             }
         }

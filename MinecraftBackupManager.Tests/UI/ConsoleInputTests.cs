@@ -86,5 +86,58 @@ namespace MinecraftBackupManager.Tests.UI
         {
             return new ConsoleKeyInfo('\b', ConsoleKey.Backspace, false, false, false);
         }
+
+        // ============================================================
+        // LECTURA DE LÍNEAS (Ctrl+C)
+        // ============================================================
+
+        [TestMethod]
+        public void ReadLine_WithText_ShouldReturnIt()
+        {
+            string result = ConsoleInput.ReadLine(() => "hola", isInputRedirected: false);
+
+            Assert.AreEqual("hola", result);
+        }
+
+        [TestMethod]
+        public void ReadLine_WhenInterrupted_ShouldReadAgain()
+        {
+            // Los dos null imitan dos pulsaciones de Ctrl+C.
+            var lines = new Queue<string?>(new[] { null, null, "1" });
+
+            string result = ConsoleInput.ReadLine(() => lines.Dequeue(), isInputRedirected: false);
+
+            Assert.AreEqual("1", result);
+            Assert.IsEmpty(lines);
+        }
+
+        [TestMethod]
+        public void ReadLine_WithEmptyLine_ShouldReturnItWithoutReadingAgain()
+        {
+            // Pulsar solo ENTER es una respuesta válida: no se debe volver a leer.
+            var lines = new Queue<string?>(new[] { "", "otra" });
+
+            string result = ConsoleInput.ReadLine(() => lines.Dequeue(), isInputRedirected: false);
+
+            Assert.AreEqual(string.Empty, result);
+            Assert.HasCount(1, lines);
+        }
+
+        [TestMethod]
+        public void ReadLine_WhenRedirectedInputEnds_ShouldReturnEmpty()
+        {
+            int calls = 0;
+
+            string result = ConsoleInput.ReadLine(
+                () =>
+                {
+                    calls++;
+                    return null;
+                },
+                isInputRedirected: true);
+
+            Assert.AreEqual(string.Empty, result);
+            Assert.AreEqual(1, calls);
+        }
     }
 }
