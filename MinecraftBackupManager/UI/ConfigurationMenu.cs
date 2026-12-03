@@ -9,12 +9,15 @@ public sealed class ConfigurationMenu
 {
     // Columna donde empiezan los valores del menú.
     private const int ValueColumn = 52;
+    private const string BackupRunningMessage = "Hay un respaldo en curso. Espera a que termine para cambiar la configuración.";
 
     private readonly ConsoleUI _console;
     private readonly ConfigurationManager _configurationManager;
     private readonly ConfigurationValidator _validator;
     private readonly ConfigurationChangeChecker _changeChecker;
     private readonly Func<bool> _isBackupRunning;
+    private readonly Func<bool> _holdBackups;
+    private readonly Action _releaseBackups;
     private readonly Func<Task> _applyChanges;
     private readonly CredentialManager _credentialManager;
     private readonly RepositoryEditor _repositoryEditor;
@@ -25,6 +28,8 @@ public sealed class ConfigurationMenu
         ConfigurationValidator validator,
         ConfigurationChangeChecker changeChecker,
         Func<bool> isBackupRunning,
+        Func<bool> holdBackups,
+        Action releaseBackups,
         Func<Task> applyChanges,
         CredentialManager credentialManager,
         RepositoryEditor repositoryEditor)
@@ -34,6 +39,8 @@ public sealed class ConfigurationMenu
         _validator = validator;
         _changeChecker = changeChecker;
         _isBackupRunning = isBackupRunning;
+        _holdBackups = holdBackups;
+        _releaseBackups = releaseBackups;
         _applyChanges = applyChanges;
         _credentialManager = credentialManager;
         _repositoryEditor = repositoryEditor;
@@ -273,20 +280,28 @@ public sealed class ConfigurationMenu
 
     private async Task SaveAsync(ApplicationConfig config, string? newRepositoryPassword = null)
     {
-        // Un respaldo pudo empezar mientras se escribía la respuesta.
-        if (BlockedByBackup())
+        // Los respaldos automáticos se frenan mientras se guarda.
+        if (!TryHoldBackups())
         {
             return;
         }
 
-        if (newRepositoryPassword is not null)
+        try
         {
-            UpdateCredentials(credentials => credentials.ResticRepositoryPassword = newRepositoryPassword);
+            if (newRepositoryPassword is not null)
+            {
+                UpdateCredentials(credentials => credentials.ResticRepositoryPassword = newRepositoryPassword);
+            }
+
+            _configurationManager.Save(config);
+
+            await _applyChanges();
         }
-
-        _configurationManager.Save(config);
-
-        await _applyChanges();
+        finally
+        {
+            // Pase lo que pase, el freno se quita.
+            _releaseBackups();
+        }
 
         ShowMessage("Cambio guardado.");
     }
@@ -336,14 +351,21 @@ public sealed class ConfigurationMenu
 
     private async Task SaveCredentialsAsync(Action<CredentialsData> change)
     {
-        if (BlockedByBackup())
+        if (!TryHoldBackups())
         {
             return;
         }
 
-        UpdateCredentials(change);
-
-        await _applyChanges();
+        try
+        {
+            UpdateCredentials(change);
+            
+            await _applyChanges();
+        }
+        finally
+        {
+            _releaseBackups();
+        }
 
         ShowMessage("Contraseña guardada.");
     }
@@ -364,9 +386,22 @@ public sealed class ConfigurationMenu
             return false;
         }
 
-        ShowMessage("Hay un respaldo en curso. Espera a que termine para cambiar la configuración.");
+        ShowMessage(BackupRunningMessage);
 
         return true;
+    }
+
+    // Frena los respaldos automáticos antes de guardar. Devuelve false si ya hay un respaldo en curso.
+    private bool TryHoldBackups()
+    {
+        if (_holdBackups())
+        {
+            return true;
+        }
+
+        ShowMessage(BackupRunningMessage);
+        
+        return false;
     }
 
     private void ShowMessage(string message)

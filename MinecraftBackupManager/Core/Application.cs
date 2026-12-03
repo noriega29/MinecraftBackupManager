@@ -67,6 +67,8 @@ public sealed class Application
             validator,
             changeChecker,
             () => _services?.Manager.IsRunning ?? false,
+            TryHoldBackups,
+            ReleaseBackups,
             ApplyConfigurationAsync,
             _credentialManager,
             repositoryEditor);
@@ -293,6 +295,37 @@ public sealed class Application
                 await ReplaceAndStartServicesAsync(status.Config!);
                 break;
         }
+    }
+
+    // Frena los respaldos automáticos mientras se guarda la configuración.
+    // Devuelve false si ya hay un respaldo en curso (y deja todo como estaba).
+    private bool TryHoldBackups()
+    {
+        BackupServices? services = _services;
+
+        // Sin piezas no hay planificador que frenar.
+        if (services is null)
+        {
+            return true;
+        }
+
+        // Primero el freno y después la revisión: así no puede empezar uno entre ambas.
+        services.Scheduler.Hold();
+
+        if (services.Manager.IsRunning)
+        {
+            services.Scheduler.Release();
+
+            return false;
+        }
+
+        return true;
+    }
+
+    // Si se reconstruyeron las piezas, el planificador nuevo nunca estuvo frenado y no pasa nada.
+    private void ReleaseBackups()
+    {
+        _services?.Scheduler.Release();
     }
 
     // Se llama después de guardar un cambio en el menú de configuración.
